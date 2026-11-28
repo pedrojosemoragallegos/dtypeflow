@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import re
+from csv import Error as CsvError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
+import pyarrow as pa
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -93,6 +95,12 @@ def _status_classes(*, ok: bool | None) -> str:
     if ok is None:
         return "status"
     return "status -ok" if ok else "status -error"
+
+
+def _failure_message(error: Exception) -> str:
+    if isinstance(error, MemoryError):
+        return "Not enough RAM to process this CSV. Try a smaller file or free up RAM."
+    return str(error)
 
 
 def _default_true_value(values: tuple[str, str]) -> str:
@@ -598,10 +606,12 @@ class PickFileScreen(Screen[None]):
         app = cast("DtypeflowApp", self.app)
         try:
             loaded = app.service.load_dataset(path, delimiter=delimiter)
-        except Exception as exc:
-            self.app.call_from_thread(self._load_failed, str(exc))
+        except (CsvError, MemoryError, OSError, ValueError, pa.ArrowException) as exc:
+            message = _failure_message(exc)
+        else:
+            self.app.call_from_thread(self._load_succeeded, loaded)
             return
-        self.app.call_from_thread(self._load_succeeded, loaded)
+        self.app.call_from_thread(self._load_failed, message)
 
     def _load_succeeded(self, loaded: LoadedDataset) -> None:
         app = cast("DtypeflowApp", self.app)
@@ -633,7 +643,9 @@ class ConfigureScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         app = cast("DtypeflowApp", self.app)
         loaded = app.loaded
-        assert loaded is not None
+        if loaded is None:
+            msg = "Cannot configure a dataset before loading it."
+            raise RuntimeError(msg)
         yield Header()
         with Horizontal(id="configure-header"):
             yield Button("← Change file", id="change-file")
@@ -707,7 +719,9 @@ class ExportScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         app = cast("DtypeflowApp", self.app)
         loaded = app.loaded
-        assert loaded is not None
+        if loaded is None:
+            msg = "Cannot export a dataset before loading it."
+            raise RuntimeError(msg)
         default_destination = str(Path(loaded.report.source).with_suffix(".parquet"))
         yield Header()
         with VerticalScroll():
@@ -743,7 +757,9 @@ class ExportScreen(Screen[None]):
     def _browse(self) -> None:
         app = cast("DtypeflowApp", self.app)
         loaded = app.loaded
-        assert loaded is not None
+        if loaded is None:
+            self._set_status("No dataset is loaded.", ok=False)
+            return
         default_name = Path(loaded.report.source).with_suffix(".parquet").name
 
         def _picked(path: str | None) -> None:
@@ -775,14 +791,21 @@ class ExportScreen(Screen[None]):
         app = cast("DtypeflowApp", self.app)
         loaded = app.loaded
         selections = app.selections
-        assert loaded is not None
-        assert selections is not None
+        if loaded is None or selections is None:
+            self.app.call_from_thread(
+                self._store_failed, "No dataset is ready to export.",
+            )
+            return
         try:
             written_schema = app.service.export(loaded, destination, selections)
-        except Exception as exc:
-            self.app.call_from_thread(self._store_failed, str(exc))
+        except (MemoryError, OSError, ValueError, pa.ArrowException) as exc:
+            message = _failure_message(exc)
+        else:
+            self.app.call_from_thread(
+                self._store_succeeded, destination, written_schema,
+            )
             return
-        self.app.call_from_thread(self._store_succeeded, destination, written_schema)
+        self.app.call_from_thread(self._store_failed, message)
 
     def _store_succeeded(
         self,

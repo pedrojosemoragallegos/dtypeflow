@@ -46,6 +46,9 @@ The workflow has three steps:
    compatible alternatives grouped by safety (Safe / Too small / Discouraged).
 3. **Export** — write the configured dataset to a Parquet file.
 
+Loading and export process the full dataset in memory. If dtypeflow reports
+insufficient RAM, try a smaller CSV or free up memory and retry.
+
 ### Screenshots
 
 Alternatives for a column are grouped by how safe they are to apply:
